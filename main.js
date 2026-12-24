@@ -1,6 +1,6 @@
 const {
   app, BrowserWindow, ipcMain, Tray,
-  Menu, nativeImage, screen, shell
+  Menu, nativeImage, screen, shell, safeStorage
 } = require('electron');
 const path = require('path');
 const Store = require('electron-store');
@@ -18,9 +18,11 @@ const WIN_COLLAPSED_H = 150;
 
 const store = new Store({
   name: 'bapi-data',
+  // Public constant, so this is obfuscation only. Kept so existing data stays readable.
+  // The API key is protected separately with safeStorage, see below.
   encryptionKey: 'bapi-companion-secure-2025',
   defaults: {
-    apiKey:           '',
+    apiKeyEnc:        '',
     apiModel:         '',
     apiProvider:      'google',
     windowBounds:     null,
@@ -40,6 +42,29 @@ let tray        = null;
 let scheduler   = null;
 let isQuitting  = false;
 let isCollapsed = false;
+
+// ── API key ───────────────────────────────────────────────────────────────────
+// Encrypted by the OS (DPAPI on Windows) and never handed back to the renderer.
+function writeApiKey(key) {
+  if (!key) { store.set('apiKeyEnc', ''); return; }
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('OS encryption is not available');
+  store.set('apiKeyEnc', safeStorage.encryptString(key).toString('base64'));
+}
+
+function readApiKey() {
+  const enc = store.get('apiKeyEnc', '');
+  if (!enc) return '';
+  try { return safeStorage.decryptString(Buffer.from(enc, 'base64')); }
+  catch (e) { console.warn('[apiKey] Cannot decrypt, please enter it again:', e.message); return ''; }
+}
+
+// Moves a key saved by v3.0.0 or earlier
+function migrateApiKey() {
+  const legacy = store.get('apiKey', '');
+  if (!legacy) return;
+  try { writeApiKey(legacy); store.delete('apiKey'); }
+  catch (e) { console.warn('[apiKey] Migration skipped:', e.message); }
+}
 
 // ── Window ────────────────────────────────────────────────────────────────────
 function createWindow() {
@@ -186,7 +211,7 @@ function setupIPC() {
 
   // ── Multi-provider chat ──
   ipcMain.handle('bapi:chat', async (_e, { messages, system }) => {
-    const apiKey   = store.get('apiKey', '');
+    const apiKey   = readApiKey();
     const model    = store.get('apiModel', '');
     const provider = store.get('apiProvider', 'google');
     if (!apiKey) return { error: 'no_api_key' };
@@ -232,7 +257,7 @@ function setupIPC() {
 
   // ── Google model list ──
   ipcMain.handle('bapi:list-models', async () => {
-    const apiKey   = store.get('apiKey', '');
+    const apiKey   = readApiKey();
     const provider = store.get('apiProvider', 'google');
     if (!apiKey || provider !== 'google') return { error: 'Need a Google API key set first.' };
     try {
@@ -282,9 +307,9 @@ function setupIPC() {
   });
 
   // ── Store ──
-  ipcMain.handle('bapi:store-get',    (_e, k)    => store.get(k));
-  ipcMain.handle('bapi:store-set',    (_e, k, v) => { store.set(k, v); });
-  ipcMain.handle('bapi:store-delete', (_e, k)    => store.delete(k));
+  ipcMain.handle('bapi:store-get',    (_e, k)    => (k === 'apiKey' ? !!readApiKey() : k === 'apiKeyEnc' ? undefined : store.get(k)));
+  ipcMain.handle('bapi:store-set',    (_e, k, v) => { k === 'apiKey' ? writeApiKey(v) : store.set(k, v); });
+  ipcMain.handle('bapi:store-delete', (_e, k)    => { k === 'apiKey' ? writeApiKey('') : store.delete(k); });
 
   // ── Window controls ──
   ipcMain.on('bapi:hide',     () => mainWindow?.hide());
@@ -339,6 +364,7 @@ app.whenReady().then(() => {
   const gotLock = app.requestSingleInstanceLock();
   if (!gotLock) { app.quit(); return; }
   app.on('second-instance', () => showWindow());
+  migrateApiKey();
   setupIPC();
   createWindow();
   createTray();
