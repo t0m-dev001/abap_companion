@@ -3,7 +3,7 @@
   "version": "3.0.0",
   "description": "BAPI — Your ABAP Code Companion",
   "main": "main.js",
-  "author": "Your Name",
+  "author": "EJ (https://github.com/t0m-dev001)",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
